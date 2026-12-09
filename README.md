@@ -1,6 +1,10 @@
 # Sokoban Blitz — Exact Fewest-Push Solver
 
-Pure Python 3.13 standard-library exact minimum-push Sokoban solver for the make.fun **Sokoban Blitz: Fewest-Push Solver in Least CPU** competition.
+[![make.fun · u-bryanphan-sokoban-blitz-fewest-push-solver-in-least-10104419](https://make.fun/badge/u-bryanphan-sokoban-blitz-fewest-push-solver-in-least-10104419.svg)](https://make.fun/bounty/u-bryanphan-sokoban-blitz-fewest-push-solver-in-least-10104419)
+[![rank](https://make.fun/badge/u-bryanphan-sokoban-blitz-fewest-push-solver-in-least-10104419/Tisitan/sokoban-blitz-solver/rank.svg)](https://make.fun/bounty/u-bryanphan-sokoban-blitz-fewest-push-solver-in-least-10104419/leaderboard)
+[![reward](https://make.fun/badge/u-bryanphan-sokoban-blitz-fewest-push-solver-in-least-10104419/Tisitan/sokoban-blitz-solver/reward.svg)](https://make.fun/bounty/u-bryanphan-sokoban-blitz-fewest-push-solver-in-least-10104419)
+
+Pure Python 3.13 standard-library exact minimum-push Sokoban solver entered in the [make.fun Sokoban Blitz: Fewest-Push Solver in Least CPU](https://make.fun/bounty/u-bryanphan-sokoban-blitz-fewest-push-solver-in-least-10104419) competition.
 
 ## Overview
 
