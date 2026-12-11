@@ -1,5 +1,9 @@
 import posix
 
+# One byte-translate table per board mask: open cells, boxes, goals, player.
+# Each cell is one bit of a row-major integer, so a shift by 1 moves a cell
+# sideways and a shift by w moves it down; the outer wall columns keep the
+# sideways shifts from wrapping into the neighbouring row.
 TR = [
     bytes.maketrans(b"#.BGP*+", m)
     for m in (b"0111111", b"0010010", b"0001011", b"0000101")
@@ -7,20 +11,23 @@ TR = [
 
 
 def _flood(r, free, w):
-    prev = 0
-    while r != prev:
-        prev = r
-        r = (r | r << 1 | r >> 1) & free
+    # Player reachability: one vertical and one horizontal half-step per round,
+    # so the wavefront grows as a square and needs about half as many rounds.
+    p = 0
+    while r != p:
+        p = r
         r = (r | r << w | r >> w) & free
+        r = (r | r << 1 | r >> 1) & free
     return r
 
 
 def _match(tops, i, used, s, best):
+    # Exact minimum-cost injective box->goal assignment, branch and bound over
+    # each box's k nearest goals (the k nearest always suffice, see README).
     for d, g in tops[i]:
-        ns = s + d
-        if ns >= best:
+        if (ns := s + d) >= best:
             break
-        if not (used & g):
+        if not used & g:
             if not i:
                 return ns
             best = _match(tops, i - 1, used | g, ns, best)
@@ -30,85 +37,55 @@ def _match(tops, i, used, s, best):
 def solve_level(w, rows):
     grid = b"".join(rows[1:-1])
     open_mask, boxes, goals, player = [int(grid.translate(t), 2) for t in TR]
-
-    # Empty-board player connectivity pruning
-    open_mask = _flood(player, open_mask, w)
-    if boxes & ~open_mask & ~goals:
-        return -1
-    boxes &= open_mask
-    goals &= open_mask
-    if not (boxes & ~goals):
+    if not boxes & ~goals:
         return 0
-
     k = boxes.bit_count()
     not_goals = open_mask ^ goals
-    pl = open_mask & open_mask << 1
-    pr = open_mask & open_mask >> 1
-    pu = open_mask & open_mask << w
-    pd = open_mask & open_mask >> w
+    # pl/pr/pu/pd: cells whose left/right/up/down neighbour is also open, i.e.
+    # the cells a box may be pushed into along that axis.
+    pl, pr = open_mask & open_mask << 1, open_mask & open_mask >> 1
+    pu, pd = open_mask & open_mask << w, open_mask & open_mask >> w
 
-    # Exact bitboard reverse-pull BFS (cumulative layers; multi-source fast path for k == 1)
-    goal_layers = []
-    alive = 0
-    m = goals
+    # Reverse-pull BFS from every goal: layer d of a goal holds the cells from
+    # which a lone box reaches that goal in d pushes.  The union is the set of
+    # cells a box may ever stand on, which marks every static dead square.
+    layers, alive, m = [], 0, goals
     while m:
-        cur = m if k == 1 else m & -m
+        cur = m & -m
         m ^= cur
-        layers = []
-        seen = cur
+        ls, seen = [], cur
         while cur:
-            layers.append(seen)
-            cur = (
-                cur >> 1 & pl
-                | cur << 1 & pr
-                | cur >> w & pu
-                | cur << w & pd
-            ) & ~seen
+            ls.append(seen)
+            cur = (cur >> 1 & pl | cur << 1 & pr | cur >> w & pu | cur << w & pd) & ~seen
             seen |= cur
         alive |= seen
-        goal_layers.append(layers)
-
+        layers.append(ls)
     if boxes & ~alive:
         return -1
-
-    h_blk = ~(pl & pr & (alive << 1 | alive >> 1))
-    v_blk = ~(pu & pd & (alive << w | alive >> w))
-    box_h = {}
-    top_map = {}
+    box_h, top_map = {}, {}
 
     def eval_boxes(bx):
-        # Exact greatest-fixed-point freeze deadlock detection
-        fm = bx
-        while fm & not_goals:
-            nfm = fm & (h_blk | fm << 1 | fm >> 1) & (v_blk | fm << w | fm >> w)
-            if nfm == fm:
-                box_h[bx] = 10000
-                return 10000
-            fm = nfm
-
-        # Exact min-weight bipartite matching over each box's top-k closest goals
-        tops = []
-        used = s0 = 0
-        mm = bx
+        # Each box contributes its nearest goal; that greedy sum is the exact
+        # matching whenever the nearest goals are pairwise distinct, and it
+        # also reports goal starvation, which no later state can repair.
+        tops, used, s0, mm = [], 0, 0, bx
         while mm:
             b = mm & -mm
             mm ^= b
-            t = top_map.get(b)
-            if t is None:
+            if (t := top_map.get(b)) is None:
                 pairs = []
-                for gi, layers_g in enumerate(goal_layers):
-                    if layers_g[-1] & b:
-                        for d, mask in enumerate(layers_g):
-                            if mask & b:
-                                pairs.append((d, 1 << gi))
-                                break
+                for gi, ls in enumerate(layers):
+                    if ls[-1] & b:
+                        d = 0
+                        while not ls[d] & b:
+                            d += 1
+                        pairs.append((d, 1 << gi))
                 pairs.sort()
                 t = top_map[b] = pairs[:k]
             tops.append(t)
             d0, g0 = t[0]
             s0 += d0
             used |= g0
-
         best = s0 if used.bit_count() == k else _match(tops, k - 1, 0, 0, 10000)
         box_h[bx] = best
         return best
@@ -117,46 +94,46 @@ def solve_level(w, rows):
     if h0 >= 10000:
         return -1
 
-    # Dial bucketed A* with lazy flood-fill on pop and visited player-component merging
-    buckets = {h0: [(boxes, player)]}
+    # Dial's bucketed A*: one list per f = pushes + h, always drained in f
+    # order.  The player's walkable area is filled in when a state is popped
+    # and remembered per box layout, so a second state with the same boxes and
+    # the same area is skipped without a flood fill.
+    buckets = {h0: [(boxes, player, 0)]}
     visited = {}
-    visited_get = visited.get
-    box_h_get = box_h.get
-
+    visited_get, box_h_get = visited.get, box_h.get
     while buckets:
         f = min(buckets)
-        cur_bucket = buckets[f]
-        while cur_bucket:
-            bx, pbit = cur_bucket.pop()
+        cur = buckets[f]
+        while cur:
+            bx, pbit, ng = cur.pop()
             v = visited_get(bx, 0)
             if v & pbit:
                 continue
-
             free = open_mask ^ bx
             reach = _flood(pbit, free, w)
             visited[bx] = v | reach
-            ng = f - box_h[bx] + 1
-            free_alive = free & alive
-
-            for s in (1, w):
-                for m, sh in (
-                    (bx & reach << s & free_alive >> s, s),
-                    (bx & reach >> s & free_alive << s, -s),
-                ):
-                    while m:
-                        b = m & -m
-                        m ^= b
-                        nb = bx ^ b | (b << sh if sh > 0 else b >> -sh)
-                        if not (nb & not_goals):
-                            return ng
-                        if visited_get(nb, 0) & b:
-                            continue
-                        if (nh := box_h_get(nb)) is None:
-                            nh = eval_boxes(nb)
-                        if nh < 10000:
-                            buckets.setdefault(ng + nh, []).append((nb, b))
+            ng += 1
+            fa = free & alive
+            for m, sh in (
+                (bx & reach << 1 & fa >> 1, 1),
+                (bx & reach >> 1 & fa << 1, -1),
+                (bx & reach << w & fa >> w, w),
+                (bx & reach >> w & fa << w, -w),
+            ):
+                while m:
+                    b = m & -m
+                    m ^= b
+                    d = b << sh if sh > 0 else b >> -sh
+                    nb = bx ^ b | d
+                    if not nb & not_goals:
+                        return ng
+                    if visited_get(nb, 0) & b:
+                        continue
+                    if (nh := box_h_get(nb)) is None:
+                        nh = eval_boxes(nb)
+                    if nh < 10000:
+                        buckets.setdefault(ng + nh, []).append((nb, b, ng))
         del buckets[f]
-
     return -1
 
 
@@ -172,25 +149,19 @@ def solve_batch(data):
 
 
 if __name__ == "__main__":
-    env = posix.environ
-    in_dir = env.get(b"MAKEFUN_INPUT_DIR", b"/input")
+    d = posix.environ.get(b"MAKEFUN_INPUT_DIR", b"/input")
     try:
-        names = [n for n in posix.listdir(in_dir) if n.endswith(b".in")]
+        names = posix.listdir(d)
     except OSError:
-        names = ()
-
-    if not names:
         posix.write(1, solve_batch(posix.read(0, 65536)))
     else:
-        out_dir = env.get(b"MAKEFUN_OUTPUT_DIR", b"/output")
-        for name in names:
-            fd = posix.open(in_dir + b"/" + name, posix.O_RDONLY)
-            res = solve_batch(posix.read(fd, 65536))
-            posix.close(fd)
-            fd = posix.open(
-                out_dir + b"/" + name[:-3] + b".out",
-                posix.O_WRONLY | posix.O_CREAT | posix.O_TRUNC,
-                0o644,
-            )
-            posix.write(fd, res)
-            posix.close(fd)
+        o = posix.environ.get(b"MAKEFUN_OUTPUT_DIR", b"/output")
+        for n in names:
+            if n.endswith(b".in"):
+                f = posix.open(d + b"/" + n, posix.O_RDONLY)
+                r = solve_batch(posix.read(f, 65536))
+                posix.close(f)
+                f = posix.open(o + b"/" + n[:-3] + b".out", 577, 0o644)
+                posix.write(f, r)
+                posix.close(f)
+    posix._exit(0)
